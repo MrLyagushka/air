@@ -986,7 +986,8 @@ def file_sha256(path):
             h.update(chunk)
     return h.hexdigest()
 
-def cap_has_handshake(path):
+def cap_handshake_bssids(path):
+    """Множество BSSID с рукопожатием/PMKID — та же таблица, что в --check."""
     watcher = CapWatcher(path)
     while watcher.poll():
         pass
@@ -997,9 +998,11 @@ def cap_has_handshake(path):
         nets = parse_aircrack_handshakes(r.stdout + r.stderr)
     except (OSError, subprocess.TimeoutExpired):
         nets = []
-    ok = (any(n["handshakes"] or n["pmkid"] for n in nets) if nets
-          else any(c >= 2 for c in watcher.counts.values()))
-    return ok, eapol
+    if nets:
+        hs = {n["bssid"].upper() for n in nets if n["handshakes"] or n["pmkid"]}
+    else:
+        hs = {b.upper() for b, c in watcher.counts.items() if c >= 2}
+    return hs, eapol
 
 def check_all_caps(folder):
     src = Path(folder)
@@ -1007,7 +1010,35 @@ def check_all_caps(folder):
         print(f"{RED}Папка не найдена: {src}{RESET}")
         return 2
     dst = src / "true_cap"
-    dst.mkdir(exist_ok=True)
+    files = sorted(p for p in src.iterdir()
+                   if p.is_file() and p.suffix.lower() in (".cap", ".pcap"))
+    if not files:
+        print(f"{YELLOW}В {src} нет .cap/.pcap файлов.{RESET}")
+        return 1
+    print(f"{BOLD}{PINK}Проверка {len(files)} файлов в {src}{RESET}\n")
+    covered, chosen = set(), []
+    dup = bad = 0
+    for p in files:
+        hs, eapol = cap_handshake_bssids(p)
+        if not hs:
+            bad += 1
+            print(f" {DIM}{p.name}: нет рукопожатия (EAPOL x{eapol}){RESET}")
+        elif hs <= covered:
+            dup += 1
+            print(f" {YELLOW}{p.name}: дубликат по BSSID ({', '.join(sorted(hs))}){RESET}")
+        else:
+            chosen.append(p)
+            covered |= hs
+            print(f" {GREEN}{p.name}: рукопожатие есть ({', '.join(sorted(hs))}){RESET}")
+    if dst.exists():
+        shutil.rmtree(dst)
+    if chosen:
+        dst.mkdir()
+        for p in chosen:
+            shutil.copy2(p, dst / p.name)
+    print(f"\n{BOLD}Итог:{RESET} сохранено {len(chosen)}, дубликатов {dup}, без рукопожатий {bad}")
+    print(f"{DIM}Папка: {dst}  (сетей с рукопожатием: {len(covered)}){RESET}")
+    return 0 if chosen else 1
 
     def caps_in(d):
         return sorted(p for p in d.iterdir()
