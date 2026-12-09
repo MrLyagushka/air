@@ -1195,9 +1195,9 @@ def parse_args():
 def main():
     args = parse_args()
     if args.check:
-        if args.check_all:
-            sys.exit(check_all_caps(args.check_all))
         sys.exit(check_cap(args.check))
+    if args.check_all:
+            sys.exit(check_all_caps(args.check_all))
     if args.crack:
         if args.attack == "mask" and not args.mask:
             sys.exit("--attack mask требует --mask")
