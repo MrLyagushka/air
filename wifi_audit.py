@@ -43,12 +43,11 @@ PCAP_MAGICS = {
 
 def run(cmd, timeout=30):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-
-
+    
 def spawn(cmd):
     return subprocess.Popen(
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        stdin=subprocess.DEVNULL, start_new_session=True,
     )
 
 
@@ -271,8 +270,10 @@ def cleanup(ctx):
 
 # ---------------- airodump ----------------
 
+
 def start_airodump(ctx, prefix, band=None, bssid=None, channel=None):
-    cmd = ["airodump-ng", "--write-interval", "1", "--output-format", "csv,pcap",
+    cmd = ["airodump-ng", "--background", "1",
+           "--write-interval", "1", "--output-format", "csv,pcap",
            "-w", str(prefix)]
     if band and band != "both":
         cmd += ["--band", "bg" if band == "2.4" else "a"]
