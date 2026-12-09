@@ -8,6 +8,7 @@
 """
 
 import argparse
+import hashlib
 import csv
 import os
 import re
@@ -978,6 +979,70 @@ def check_cap(path):
     print(f"{RED}Рукопожатий НЕТ.{RESET} Ловите ещё: режим capture или слушатель+deauth на свою точку.")
     return 1
 
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def cap_has_handshake(path):
+    watcher = CapWatcher(path)
+    while watcher.poll():
+        pass
+    eapol = sum(watcher.counts.values())
+    try:
+        r = subprocess.run(["aircrack-ng", str(path)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=120)
+        nets = parse_aircrack_handshakes(r.stdout + r.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        nets = []
+    ok = (any(n["handshakes"] or n["pmkid"] for n in nets) if nets
+          else any(c >= 2 for c in watcher.counts.values()))
+    return ok, eapol
+
+def check_all_caps(folder):
+    src = Path(folder)
+    if not src.is_dir():
+        print(f"{RED}Папка не найдена: {src}{RESET}")
+        return 2
+    dst = src / "true_cap"
+    dst.mkdir(exist_ok=True)
+
+    def caps_in(d):
+        return sorted(p for p in d.iterdir()
+                      if p.is_file() and p.suffix.lower() in (".cap", ".pcap"))
+
+    seen = {file_sha256(p): p.name for p in caps_in(dst)}
+    files = caps_in(src)
+    if not files:
+        print(f"{YELLOW}В {src} нет .cap/.pcap файлов.{RESET}")
+        return 1
+    print(f"{BOLD}{PINK}Проверка {len(files)} файлов в {src}{RESET}\n")
+    saved = dup = bad = 0
+    for p in files:
+        ok, eapol = cap_has_handshake(p)
+        if not ok:
+            bad += 1
+            print(f" {DIM}{p.name}: нет рукопожатия (EAPOL x{eapol}){RESET}")
+            continue
+        digest = file_sha256(p)
+        if digest in seen:
+            dup += 1
+            print(f" {YELLOW}{p.name}: дубликат ({seen[digest]}){RESET}")
+            continue
+        target = dst / p.name
+        i = 1
+        while target.exists():
+            target = dst / f"{p.stem}_{i}{p.suffix}"
+            i += 1
+        shutil.copy2(p, target)
+        seen[digest] = target.name
+        saved += 1
+        print(f" {GREEN}{p.name}: рукопожатие есть → {target.name}{RESET}")
+    print(f"\n{BOLD}Итог:{RESET} сохранено {saved}, дубликатов {dup}, без рукопожатий {bad}")
+    print(f"{DIM}Папка: {dst}{RESET}")
+    return 0 if saved else 1
 
 # ---------------- подбор пароля (hashcat) ----------------
 
@@ -1093,6 +1158,9 @@ def crack_cap(paths, args):
 def parse_args():
     p = argparse.ArgumentParser(description="Аудит собственных Wi-Fi сетей (aircrack-ng)")
     p.add_argument("--check", metavar="FILE", help="проверить .cap на рукопожатия и выйти (root не нужен)")
+    p.add_argument("--check-all", metavar="DIR", nargs="?", const="captures",
+                   help="проверить все .cap/.pcap в папке (по умолчанию captures) "
+                        "и скопировать уникальные с рукопожатием в true_cap")
     p.add_argument("--crack", nargs="+", metavar="FILE",
                    help="подбор пароля по .cap (hashcat, root не нужен; можно несколько файлов)")
     p.add_argument("--attack", choices=["digits", "mask", "dict"], default="digits",
@@ -1127,6 +1195,8 @@ def parse_args():
 def main():
     args = parse_args()
     if args.check:
+        if args.check_all:
+            sys.exit(check_all_caps(args.check_all))
         sys.exit(check_cap(args.check))
     if args.crack:
         if args.attack == "mask" and not args.mask:
